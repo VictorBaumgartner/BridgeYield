@@ -11,3 +11,5 @@ short_description: Loads income, expenses, and capital call timeline
 ---
 
 Check out the configuration reference at https://huggingface.co/docs/hub/spaces-config-reference
+
+[BridgeYield.pdf](https://github.com/user-attachments/files/22278965/BridgeYield.pdf)
