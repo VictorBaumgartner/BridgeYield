@@ -1,893 +1,1200 @@
+# -*- coding: utf-8 -*-
+"""
+VanCarbon (Community Carbon Nepal) - AI-Powered Community Carbon Trading Platform
+Built with Streamlit, Tailwind CSS, Matplotlib, and ReportLab.
+Optimized for mobile-first views and high-fidelity interactive demo presentation.
+"""
+
 import streamlit as st
-import os, json, datetime, hashlib
-from langchain_community.vectorstores import FAISS
-from langchain_community.embeddings import HuggingFaceEmbeddings
-from langchain.prompts import PromptTemplate
-from langchain.chains import LLMChain
-from gtts import gTTS, gTTSError
-from pathlib import Path
-from dotenv import load_dotenv
-from sentence_transformers import SentenceTransformer, util
-import altair as alt
-import speech_recognition as sr
-from transformers import pipeline
-import torch
-import pickle
-import re
-import matplotlib.pyplot as plt
+import pandas as pd
 import numpy as np
+import matplotlib.pyplot as plt
+import os
+import json
+import datetime
 import base64
 from io import BytesIO
+
+# Import ReportLab for PDF generation
 from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Image, Flowable
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Image, Table, TableStyle
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.units import inch
 from reportlab.lib import colors
-import pandas as pd
-import requests
-import time
 
-# --- Streamlit Page Configuration (MUST be the first Streamlit command) ---
-st.set_page_config(page_title="BridgeYield", page_icon="📈", layout="wide")
+# Set Page Config early
+st.set_page_config(
+    page_title="VanCarbon | Community Carbon Nepal",
+    page_icon="🌲",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
-# --- Initialize session state (VERY FIRST THING AFTER PAGE CONFIG) ---
-if "authenticated" not in st.session_state:
-    st.session_state.authenticated = False
-if "username" not in st.session_state:
-    st.session_state.username = None
-if "is_admin" not in st.session_state:
-    st.session_state.is_admin = False
-if "transcribed_text" not in st.session_state:
-    st.session_state.transcribed_text = ""
-if "uploaded_file_text" not in st.session_state:
-    st.session_state.uploaded_file_text = ""
-if "page" not in st.session_state:
-    st.session_state.page = "auth"
-if 'user_interaction_history' not in st.session_state:
-    st.session_state.user_interaction_history = []
-if 'emotional_levels_for_graph' not in st.session_state:
-    st.session_state.emotional_levels_for_graph = []
-if 'last_graph_path' in st.session_state:
-    st.session_state.last_graph_path = None
-if 'api_key_status' not in st.session_state:
-    st.session_state.api_key_status = "unverified"
-if 'last_interaction' not in st.session_state:
-    st.session_state.last_interaction = {}
-if 'last_output' not in st.session_state:
-    st.session_state.last_output = None
-if 'voice_recording_active' not in st.session_state:
-    st.session_state.voice_recording_active = False
-if 'financial_data' not in st.session_state:
-    st.session_state.financial_data = {}
-# --- NEW: Session state for UI control ---
-if "show_quick_login_input" not in st.session_state:
-    st.session_state.show_quick_login_input = False
-if "auth_view" not in st.session_state:
-    st.session_state.auth_view = "Login"
-if 'signup_success_message' not in st.session_state:
-    st.session_state.signup_success_message = None
+# ==============================================================================
+# 1. CORE DATA STRUCTURES & CONFIGURATION
+# ==============================================================================
 
+# Custom styles for the app
+CSS_THEME = """
+<link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+<style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Fira+Code:wght@400;500&display=swap');
 
-# Load environment variables
-load_dotenv()
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-
-CRISIS_KEYWORDS = ["suicide", "kill myself", "end it all", "worthless", "can't go on", "hurt myself", "self harm", "want to disappear", "no reason to live"]
-
-# Admin configuration
-ADMIN_USERNAME = os.getenv("ADMIN_USERNAME")
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
-
-# Custom Flowable for a horizontal rule
-class HRFlowable(Flowable):
-    def __init__(self, width, thickness, lineCap, color, spaceBefore, spaceAfter):
-        Flowable.__init__(self)
-        self.width = width
-        self.thickness = thickness
-        self.lineCap = lineCap
-        self.color = color
-        self.spaceBefore = spaceBefore
-        self.spaceAfter = spaceAfter
-
-    def wrap(self, availWidth, availHeight):
-        self.width = availWidth
-        return (availWidth, self.thickness)
-
-    def draw(self):
-        self.canv.setStrokeColor(self.color)
-        self.canv.setLineWidth(self.thickness)
-        self.canv.setLineCap(self.lineCap)
-        self.canv.line(0, 0, self.width, 0)
-
-# User management functions
-def hash_password(password):
-    """Hash password using SHA-256 with salt"""
-    salt = "wealthtech_secure_salt_2024"
-    return hashlib.sha256((password + salt).encode()).hexdigest()
-
-def get_secure_users_path():
-    """Get path to users file in a hidden directory"""
-    secure_dir = ".secure_data"
-    os.makedirs(secure_dir, exist_ok=True)
-    return os.path.join(secure_dir, "users_encrypted.json")
-
-def load_users():
-    """Load users from secure file"""
-    users_path = get_secure_users_path()
-    if os.path.exists(users_path):
-        try:
-            with open(users_path, "r") as f:
-                 return json.load(f)
-        except:
-            return {}
-    return {}
-
-def save_users(users):
-    """Save users to secure file"""
-    users_path = get_secure_users_path()
-    with open(users_path, "w") as f:
-        json.dump(users, f, indent=4)
-
-def create_user_directory(username):
-    """Create user-specific directory structure"""
-    user_dir = f"users/{username}"
-    os.makedirs(user_dir, exist_ok=True)
-    return user_dir
-
-def get_user_file_path(username, filename):
-    """Get path to user-specific file"""
-    user_dir = f"users/{username}"
-    return os.path.join(user_dir, filename)
-
-def signup(username, password, email):
-    """Register new user"""
-    users = load_users()
-    if username in users:
-        return False, "Username already exists"
-
-    email_pattern = r"^[\w\.-]+@[\w\.-]+\.\w+$"
-    if not re.match(email_pattern, email):
-        return False, "Invalid email format"
-    
-    users[username] = {
-        "password": hash_password(password),
-        "email": email,
-        "created_at": str(datetime.datetime.now())
-    }
-    save_users(users)
-    create_user_directory(username)
-    return True, "Account created successfully!"
-
-def login(username, password):
-    """Authenticate user or admin"""
-    if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
-        return True, "Admin login successful!", True
-
-    users = load_users()
-    if username not in users:
-        return False, "User not found. Please signup.", False
-
-    if users[username]["password"] == hash_password(password):
-        return True, "Login successful!", False
-    return False, "Incorrect password", False
-
-# --- NEW: Function for quick login without password ---
-def login_by_username_only(username):
-    """Authenticate user by username only for quick login."""
-    if username == ADMIN_USERNAME:
-        return False, "Admin quick login is not supported.", False
-
-    users = load_users()
-    if username in users:
-        return True, "Login successful!", False
-    return False, "User not found. Please sign up or check your username.", False
-
-# Emotion detection
-@st.cache_resource
-def load_emotion_model():
-    return pipeline(
-        "text-classification",
-        model="j-hartmann/emotion-english-distilroberta-base",
-        top_k=1,
-        device=-1
-    )
-
-def detect_emotion(text):
-    emotion_pipeline = load_emotion_model()
-    prediction = emotion_pipeline(text)[0][0]
-    return prediction['label'].lower(), prediction['score']
-
-def is_crisis(text):
-    """Check for crisis keywords"""
-    return any(phrase in text.lower() for phrase in CRISIS_KEYWORDS)
-
-def build_user_vectorstore(username, quotes):
-    """Build and save user-specific vectorstore"""
-    embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
-    vectorstore = FAISS.from_texts(quotes, embedding=embeddings)
-
-    vectorstore_path = get_user_file_path(username, "vectorstore")
-    vectorstore.save_local(vectorstore_path)
-    return vectorstore
-
-def load_user_vectorstore(username):
-    """Load user-specific vectorstore"""
-    vectorstore_path = get_user_file_path(username, "vectorstore")
-    if os.path.exists(vectorstore_path):
-        embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
-        return FAISS.load_local(vectorstore_path, embeddings, allow_dangerous_deserialization=True)
-    return None
-
-def save_user_journal(username, user_input, emotion, score, response):
-    """Save journal entry for specific user"""
-    journal_path = get_user_file_path(username, "journal.json")
-    entry = {
-        "date": str(datetime.date.today()),
-        "timestamp": str(datetime.datetime.now()),
-        "user_input": user_input,
-        "emotion": emotion,
-        "confidence": round(score * 100, 2),
-        "response": response
-    }
-
-    journal = []
-    if os.path.exists(journal_path):
-        with open(journal_path, "r") as f:
-            journal = json.load(f)
-
-    journal.append(entry)
-    with open(journal_path, "w") as f:
-        json.dump(journal, f, indent=4)
-
-def load_user_journal(username):
-    """Load journal for specific user"""
-    journal_path = get_user_file_path(username, "journal.json")
-    if os.path.exists(journal_path):
-        with open(journal_path, "r") as f:
-            return json.load(f)
-    return []
-
-def generate_audio_file(text, username):
-    """Generate and save audio response, return the path."""
-    try:
-        # --- NEW: Added try...except block to handle gTTS errors gracefully ---
-        tts = gTTS(text=text, lang='en')
-        audio_path = get_user_file_path(username, "response.mp3")
-        tts.save(audio_path)
-        return audio_path
-    except gTTSError as e:
-        st.warning(f"Failed to generate audio due to a temporary service error. Please try again later. Error: {e}")
-        return None
-    except Exception as e:
-        st.error(f"An unexpected error occurred during audio generation: {e}")
-        return None
-
-def transcribe_audio_file(uploaded_audio):
-    """Transcribe uploaded audio file"""
-    recognizer = sr.Recognizer()
-    try:
-        with sr.AudioFile(uploaded_audio) as source:
-            audio_data = recognizer.record(source)
-            text = recognizer.recognize_google(audio_data)
-            return text
-    except Exception as e:
-        return f"Error: {str(e)}"
-
-def get_gemini_response(prompt, context):
-    """Get response from Google's Gemini API"""
-    if not GEMINI_API_KEY:
-        st.error("Google Gemini API key not found. Please add it to your .env file.")
-        return None
-
-    api_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:generateContent?key={GEMINI_API_KEY}"
-    
-    full_prompt = f"""You are BridgeYield, an empathetic financial support AI companion. Your goal is to guide the user in their financial journey. Use the following statements and user context to provide a detailed, bulleted response with actionable financial advice. The response should be concise, yet informative, and avoid a conversational tone.\n\nContext statements:\n{context}\n\nUser's message:\n{prompt}\n\nProvide a detailed response in bullet points with actionable steps for the user."""
-
-    headers = {'Content-Type': 'application/json'}
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": full_prompt}
-                ]
-            }
-        ]
-    }
-
-    try:
-        response = requests.post(api_url, headers=headers, data=json.dumps(payload))
-        response.raise_for_status()
-        result = response.json()
-        if 'candidates' in result and len(result['candidates']) > 0:
-            return result['candidates'][0]['content']['parts'][0]['text']
-        else:
-            return "Sorry, I couldn't generate a response. Please try again."
-    except requests.exceptions.RequestException as e:
-        st.error(f"API request failed: {e}")
-        return None
-
-def generate_financial_metrics(user_input_length, emotion_score):
-    np.random.seed(int(user_input_length * 100 + emotion_score * 100))
-    base_liquidity = np.random.randint(15000, 35000)
-    current_liquidity = int(base_liquidity + (emotion_score - 0.5) * 10000)
-    simulated_liquidity = int(current_liquidity * np.random.uniform(0.1, 0.5))
-    liquid_percent = np.random.uniform(0.3, 0.7)
-    liquid_percent = round(liquid_percent, 2)
-    illiquid_percent = round(1 - liquid_percent, 2)
-    ratio = round(liquid_percent / illiquid_percent, 1)
-    assets = {
-        "ETU": int(np.random.randint(25000, 40000) * (1 + emotion_score)),
-        "Angel Capital": int(np.random.randint(40000, 60000) * (1 + emotion_score)),
-        "LP | Estate": int(np.random.randint(100000, 150000) * (1 + emotion_score)),
-        "Brokerage": int(np.random.randint(20000, 35000) * (1 + emotion_score)),
+    /* Premium Typography */
+    html, body, [class*="css"] {
+        font-family: 'Plus Jakarta Sans', sans-serif;
+        background-color: #050a04 !important;
+        color: #e2e8f0;
     }
     
-    actions = []
+    h1, h2, h3, .serif-font {
+        font-family: 'Playfair Display', serif !important;
+    }
+
+    /* Custom Neon Mint & Emerald Accents */
+    .accent-bg {
+        background-color: #10b981;
+    }
+    .accent-color {
+        color: #10b981;
+    }
+    .premium-border {
+        border: 1px solid rgba(16, 185, 129, 0.2);
+    }
     
-    # Existing actions
-    if current_liquidity < 20000: actions.append("Increase cash reserves to >$20K. Create a plan to transfer a set amount each week.")
-    if ratio < 0.5: actions.append("Rebalance portfolio towards more liquid assets. Consider selling a small portion of illiquid assets to free up cash.")
-    if simulated_liquidity < 5000: actions.append("Review spending habits to reduce expenses. Categorize your expenses for the last 30 days to identify areas for reduction.")
+    /* Glassmorphism Cards with smooth transition */
+    .glass-card {
+        background: rgba(12, 22, 11, 0.95) !important;
+        backdrop-filter: blur(16px) !important;
+        border: 1px solid rgba(16, 185, 129, 0.2) !important;
+        border-radius: 20px !important;
+        padding: 28px !important;
+        transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1) !important;
+        box-shadow: 0 10px 40px -15px rgba(0, 0, 0, 0.6) !important;
+    }
+    .glass-card:hover {
+        transform: translateY(-6px) !important;
+        border-color: rgba(16, 185, 129, 0.55) !important;
+        box-shadow: 0 25px 50px -20px rgba(16, 185, 129, 0.3) !important;
+    }
     
-    # New, more detailed actions
-    total_assets_value = sum(assets.values())
-    if assets.get("LP | Estate", 0) > 0.5 * total_assets_value:
-        actions.append("Your illiquid assets are significant. Review your estate plan and beneficiaries to ensure your family's future is secure.")
-        
-    if emotion_score < 0.3 and current_liquidity > 25000:
-        actions.append("Your current sentiment is low, which can impact financial decisions. Focus on small, manageable goals like setting up an automatic savings transfer to regain control.")
-        
-    if assets.get("Brokerage", 0) > 0.3 * total_assets_value:
-        actions.append("Your brokerage account is a large part of your portfolio. Consider diversifying into other asset classes to reduce risk exposure.")
+    /* Neon glow active items */
+    .glow-mint {
+        box-shadow: 0 0 25px rgba(16, 185, 129, 0.35);
+    }
     
-    # Adding more detailed, smartly suggested actions
-    if total_assets_value > 300000:
-        actions.append("Consider consulting with a Certified Financial Planner to create a more comprehensive long-term wealth management strategy.")
-    if "debt" in st.session_state.user_input_text.lower():
-        actions.append("Analyze your current debt and interest rates. Create a priority list to tackle high-interest loans first, potentially using the 'avalanche method'.")
-    if "saving" in st.session_state.user_input_text.lower():
-        actions.append("Set up an automatic contribution to a high-yield savings account or a retirement fund to ensure consistent growth without active management.")
+    /* Animations matching awardssssss.com style */
+    @keyframes fadeInUp {
+        from {
+            opacity: 0;
+            transform: translateY(40px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
     
-    if not actions: actions.append("Continue with your current strategy, it's working well! Your financial health seems stable.")
+    @keyframes float {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-12px); }
+    }
+
+    .animated-fade-in-up {
+        animation: fadeInUp 1s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+
+    .animated-float {
+        animation: float 5s ease-in-out infinite;
+    }
+
+    /* Standard streamlit overrides */
+    .stApp {
+        background: #040803;
+    }
+
+    /* Custom tab styles */
+    .stTabs [data-baseweb="tab"] {
+        color: #8c9b8c !important;
+        background-color: transparent !important;
+        border-bottom-width: 2px !important;
+        border-color: transparent !important;
+        padding: 12px 24px !important;
+        font-weight: 700 !important;
+        transition: all 0.3s !important;
+    }
+    .stTabs [data-baseweb="tab"]:hover {
+        color: #10b981 !important;
+    }
+    .stTabs [aria-selected="true"] {
+        color: #10b981 !important;
+        border-color: #10b981 !important;
+    }
+
+    /* Large Buttons */
+    .stButton>button {
+        background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
+        color: #ffffff !important;
+        border: none !important;
+        border-radius: 9999px !important;
+        padding: 14px 32px !important;
+        font-weight: 700 !important;
+        letter-spacing: 0.05em !important;
+        text-transform: uppercase !important;
+        font-size: 13px !important;
+        box-shadow: 0 10px 25px -10px rgba(16, 185, 129, 0.4) !important;
+        transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1) !important;
+    }
+    .stButton>button:hover {
+        transform: scale(1.04) translateY(-2px) !important;
+        box-shadow: 0 18px 30px -8px rgba(16, 185, 129, 0.6) !important;
+    }
+    
+    /* Secondary and alternative buttons */
+    div[data-testid="stForm"] .stButton>button {
+        width: 100% !important;
+    }
+    
+    /* Inputs */
+    input, textarea, select {
+        background-color: #0b140a !important;
+        color: #e2e8f0 !important;
+        border: 1px solid rgba(16, 185, 129, 0.2) !important;
+        border-radius: 8px !important;
+    }
+    input:focus, textarea:focus, select:focus {
+        border-color: #10b981 !important;
+        box-shadow: 0 0 12px rgba(16, 185, 129, 0.25) !important;
+    }
+
+    /* Metrics block styling */
+    [data-testid="stMetricValue"] {
+        font-size: 2.25rem !important;
+        font-weight: 800 !important;
+        color: #10b981 !important;
+    }
+</style>
+"""
+
+# Bilingual translation dictionaries
+TRANSLATIONS = {
+    "en": {
+        "title": "VanCarbon",
+        "subtitle": "Community Carbon Nepal",
+        "tagline": "Empowering local forest stewards to connect with global carbon finance.",
+        "join_community": "Join as Community Forest (CFUG)",
+        "browse_marketplace": "Browse Credits as Buyer",
+        "demo_credentials": "Demo Credentials:",
+        "demo_credentials_steward": "Steward Demo: click 'Demo Steward'",
+        "demo_credentials_buyer": "Buyer Demo: click 'Demo Buyer'",
+        "home": "Home / Landing",
+        "community_dashboard": "Community Dashboard",
+        "marketplace": "Carbon Marketplace",
+        "about": "Transparency & Trust",
+        "nepali_toggle": "नेपाली",
+        "forest_assets": "Community Forest Assets",
+        "ai_estimator": "AI Carbon Stock Estimator",
+        "list_credits": "List Carbon Credits",
+        "benefit_sharing": "Benefit-Sharing Simulator",
+        "total_estimated_carbon": "Total Estimated Carbon Stock",
+        "potential_annual_credits": "Potential Annual Credits",
+        "revenue_received": "Total Revenue Received",
+        "project_status": "Project Certification Status",
+        "active_listings": "Active Carbon Listings",
+        "register_forest": "Register New Community Forest",
+        "forest_name": "Forest Name",
+        "district": "Nepal District",
+        "area_hectares": "Forest Area (Hectares)",
+        "households": "Number of Beneficiary Households",
+        "main_species": "Dominant Canopy Species",
+        "management_level": "Forest Management Level",
+        "high": "High (Active Protection & Pruning)",
+        "medium": "Medium (Regular Patrol, Sustainable Use)",
+        "low": "Low (Basic Protection, High Disturbance)",
+        "forest_type": "Forest Vegetation Type",
+        "sal_hill": "Hill Sal (dense hardwood)",
+        "broadleaf_mixed": "Mixed Broadleaf (subtropical)",
+        "pine": "Pine Forest (temperate coniferous)",
+        "sal_terai": "Terai Sal (high density tropical)",
+        "calculate_ai": "Run AI Biomass Assessment",
+        "explain_confidence": "Assessment Confidence & Methodology Explanation",
+        "credit_price": "Expected Price per tCO₂e ($ USD)",
+        "available_credits": "Available Credit Volume (tCO₂e)",
+        "cobenefits": "Co-benefits",
+        "cobenefit_bio": "Biodiversity Protection",
+        "cobenefit_women": "Women Empowerment & Leadership",
+        "cobenefit_livelihood": "Local Income & Livelihood Projects",
+        "cobenefit_water": "Water Source Conservation",
+        "publish_listing": "Publish Listing to Marketplace",
+        "simulator_title": "Benefit-Sharing Split",
+        "simulation_desc": "Nepal's guidelines mandate direct benefit-sharing. Simulate how the credit trade proceeds are distributed:",
+        "community_fund": "Community Livelihood Fund (%)",
+        "forest_mgt": "Forest Conservation & Patrol (%)",
+        "admin_costs": "Admin & Verification Costs (%)",
+        "buyer_interest": "Express Interest",
+        "buyer_dashboard": "Buyer Dashboard",
+        "buy_credits": "Acquire Credits",
+        "express_interest_success": "Success! The Community Forest User Group has been notified of your interest. A representative will contact you via secure registry channels.",
+        "purchase_success": "Purchase complete! A carbon credit certificate is generated.",
+        "transparency_title": "National Carbon Alignment & Verification",
+        "alignment_desc": "VanCarbon is meticulously designed to align with Nepal's National Carbon Registry, the REDD Implementation Centre under the Ministry of Forests and Environment (MoFE). All local estimations follow IPCC Tier-2 guidelines adapted to the Himalayan eco-zones.",
+        "chatbot_title": "VanCarbon Sahayata (AI Assistant)",
+        "recommend_projects": "AI-Recommended Projects",
+        "sdg_badges": "SDG Alignment Badge System",
+        "sdg_13": "SDG 13: Climate Action",
+        "sdg_15": "SDG 15: Life on Land",
+        "sdg_1": "SDG 1: No Poverty",
+        "sdg_5": "SDG 5: Gender Equality",
+        "sdg_10": "SDG 10: Reduced Inequalities",
+    },
+    "ne": {
+        "title": "वनकार्बन (VanCarbon)",
+        "subtitle": "सामुदायिक कार्बन नेपाल",
+        "tagline": "स्थानीय सामुदायिक वन समूहहरूलाई विश्वव्यापी कार्बन बजारसँग जोड्ने सजिलो माध्यम।",
+        "join_community": "सामुदायिक वनको रूपमा जोडिनुहोस्",
+        "browse_marketplace": "क्रेताको रूपमा कार्बन खोज्नुहोस्",
+        "demo_credentials": "डेमो खाता:",
+        "demo_credentials_steward": "सामुदायिक प्रतिनिधि: 'Steward Demo' थिच्नुहोस्",
+        "demo_credentials_buyer": "क्रेता प्रतिनिधि: 'Buyer Demo' थिच्नुहोस्",
+        "home": "गृह पृष्ठ",
+        "community_dashboard": "सामुदायिक ड्यासबोर्ड",
+        "marketplace": "कार्बन बजार",
+        "about": "पारदर्शिता र विश्वास",
+        "nepali_toggle": "English",
+        "forest_assets": "सामुदायिक वन विवरण",
+        "ai_estimator": "AI कार्बन भण्डारण मूल्याङ्कनकर्ता",
+        "list_credits": "कार्बन क्रेडिट सूचीकरण गर्नुहोस्",
+        "benefit_sharing": "फाइदा बाँडफाँड सिम्युलेटर",
+        "total_estimated_carbon": "कुल अनुमानित कार्बन भण्डारण (टन्स)",
+        "potential_annual_credits": "वार्षिक सम्भावित कार्बन क्रेडिट",
+        "revenue_received": "हालसम्म प्राप्त कुल आय",
+        "project_status": "आयोजना प्रमाणीकरण स्थिति",
+        "active_listings": "सामुदायिक वन सूचीकरणहरू",
+        "register_forest": "नयाँ सामुदायिक वन दर्ता गर्नुहोस्",
+        "forest_name": "वनको नाम",
+        "district": "जिल्ला",
+        "area_hectares": "वनको क्षेत्रफल (हेक्टर)",
+        "households": "आबद्ध घरधुरी संख्या",
+        "main_species": "मुख्य प्रजातिहरू",
+        "management_level": "वन व्यवस्थापन स्तर",
+        "high": "उच्च (सक्रिय संरक्षण र काँटछाँट)",
+        "medium": "मध्यम (नियमित गस्ती, दिगो उपयोग)",
+        "low": "न्यून (साधारण संरक्षण, मानवीय चाप)",
+        "forest_type": "वनको प्रकार",
+        "sal_hill": "पहाडी साल वन",
+        "broadleaf_mixed": "मिश्रित चौडापाते वन",
+        "pine": "सल्ला वन",
+        "sal_terai": "तराई साल वन",
+        "calculate_ai": "AI बायोमास मूल्याङ्कन सुरु गर्नुहोस्",
+        "explain_confidence": "मूल्याङ्कन विश्वसनीयता र विधि व्याख्या",
+        "credit_price": "प्रतिक्रेडिट अपेक्षित मूल्य (USD $)",
+        "available_credits": "उपलब्ध कुल क्रेडिट (tCO₂e)",
+        "cobenefits": "थप फाइदाहरू (Co-benefits)",
+        "cobenefit_bio": "जैविक विविधता संरक्षण",
+        "cobenefit_women": "महिला सशक्तिकरण र नेतृत्व",
+        "cobenefit_livelihood": "स्थानीय आय र जीविकोपार्जन सुधार",
+        "cobenefit_water": "पानीको मुहान संरक्षण",
+        "publish_listing": "बजारमा सूचीकृत गर्नुहोस्",
+        "simulator_title": "फाइदा बाँडफाँड योजना",
+        "simulation_desc": "नेपालको निर्देशिका अनुसार प्राप्त आम्दानी स्थानीय समुदायमा बाँडफाँड गर्नुपर्छ। वितरण सिम्युलेटर:",
+        "community_fund": "स्थानीय जीविकोपार्जन कोष (%)",
+        "forest_mgt": "वन संरक्षण र गस्ती (%)",
+        "admin_costs": "प्रशासनिक तथा प्रमाणीकरण लागत (%)",
+        "buyer_interest": "इच्छा व्यक्त गर्नुहोस्",
+        "buyer_dashboard": "क्रेता ड्यासबोर्ड",
+        "buy_credits": "क्रेडिट खरिद गर्नुहोस्",
+        "express_interest_success": "सफलता! सामुदायिक वन उपभोक्ता समूहलाई सूचित गरिएको छ। दर्ता च्यानलमार्फत तपाईंलाई सम्पर्क गरिनेछ।",
+        "purchase_success": "खरिद सम्पन्न भयो! कार्बन क्रेडिट प्रमाणपत्र तयार भएको छ।",
+        "transparency_title": "राष्ट्रिय कार्बन रजिस्ट्री र प्रमाणीकरण",
+        "alignment_desc": "वनकार्बन नेपालको वन तथा वातावरण मन्त्रालय अन्तर्गतको REDD कार्यान्वयन केन्द्र र राष्ट्रिय कार्बन रजिस्ट्रीसँग संरेखित छ। हाम्रा मूल्याङ्कनहरू नेपालका हिमाली र पहाडी इको-जोनका लागि परिमार्जित IPCC Tier-2 मापदण्डमा आधारित छन्।",
+        "chatbot_title": "वनकार्बन सहायता (AI च्याट)",
+        "recommend_projects": "AI सिफारिस गरिएका आयोजनाहरू",
+        "sdg_badges": "SDG सङ्गति ब्याज प्रणाली",
+        "sdg_13": "SDG १३: जलवायु कार्य",
+        "sdg_15": "SDG १५: स्थलगत जीवको सुरक्षा",
+        "sdg_1": "SDG १: गरिबी निवारण",
+        "sdg_5": "SDG ५: लैङ्गिक समानता",
+        "sdg_10": "SDG १०: असमानता न्यूनीकरण",
+    }
+}
+
+# Real-world scientific carbon estimates for Nepal Ecozones (Per Hectare)
+# Ref: Forest Resource Assessment Nepal / IPCC Tier 2 Factors
+ECOZONE_CARBON_FACTORS = {
+    "sal_hill": {
+        "base_biomass_carbon": 165.0, # tC/ha
+        "annual_increment_tCO2e": 2.2, # tCO2e/ha/yr
+        "confidence_level": "High (92% - Based on national forest inventory indices)"
+    },
+    "broadleaf_mixed": {
+        "base_biomass_carbon": 125.0,
+        "annual_increment_tCO2e": 1.9,
+        "confidence_level": "Medium-High (88% - Based on subtropical broadleaf regression models)"
+    },
+    "pine": {
+        "base_biomass_carbon": 90.0,
+        "annual_increment_tCO2e": 1.4,
+        "confidence_level": "Medium (81% - High seasonal canopy variance)"
+    },
+    "sal_terai": {
+        "base_biomass_carbon": 195.0,
+        "annual_increment_tCO2e": 2.6,
+        "confidence_level": "High (95% - Dense canopy, tall stands)"
+    }
+}
+
+MANAGEMENT_MULTIPLIERS = {
+    "high": 1.2,
+    "medium": 1.0,
+    "low": 0.8
+}
+
+def calculate_carbon_metrics(area_ha, forest_type, management_level):
+    """
+    Scientific carbon credit estimation engine.
+    Calculates Above Ground Biomass (AGB), Below Ground Biomass (BGB), Soil Organic Carbon (SOC),
+    total tCO2e, and potential annual credits.
+    """
+    factors = ECOZONE_CARBON_FACTORS.get(forest_type, ECOZONE_CARBON_FACTORS["broadleaf_mixed"])
+    multiplier = MANAGEMENT_MULTIPLIERS.get(management_level, 1.0)
+
+    # Calculate carbon stock components (tC)
+    base_tC_per_ha = factors["base_biomass_carbon"] * multiplier
+    total_biomass_carbon = base_tC_per_ha * area_ha
+
+    # Standard Biomass Partitioning
+    agb_carbon = total_biomass_carbon * 0.65  # Above ground
+    bgb_carbon = total_biomass_carbon * 0.15  # Below ground (Root-shoot ratio)
+    soc_carbon = total_biomass_carbon * 0.20  # Soil organic carbon
+
+    total_carbon_stock_tC = agb_carbon + bgb_carbon + soc_carbon
+
+    # Convert tC to tCO2e (44/12 ratio = 3.67)
+    total_tCO2e = total_carbon_stock_tC * 3.67
+
+    # Calculate potential annual credit generation (annual net carbon increment)
+    annual_increment_tCO2e_per_ha = factors["annual_increment_tCO2e"] * multiplier
+    potential_annual_credits = annual_increment_tCO2e_per_ha * area_ha
 
     return {
-        "liquidity_current": current_liquidity, "liquidity_simulated": simulated_liquidity,
-        "risk_liquid": int(liquid_percent * 100), "risk_illiquid": int(illiquid_percent * 100),
-        "risk_ratio": ratio, "assets": assets, "suggested_actions": actions
+        "agb_carbon": agb_carbon,
+        "bgb_carbon": bgb_carbon,
+        "soc_carbon": soc_carbon,
+        "total_carbon_stock_tC": total_carbon_stock_tC,
+        "total_tCO2e": total_tCO2e,
+        "potential_annual_credits": potential_annual_credits,
+        "confidence": factors["confidence_level"]
     }
 
-def generate_pdf_report(username, history, last_interaction, graph_image):
-    buffer = BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=inch, leftMargin=inch, topMargin=inch, bottomMargin=inch)
-    styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle(name='Justify', alignment=4))
-    story = []
-    title = f"BridgeYield Report for {username}"
-    story.append(Paragraph(title, styles['h1']))
-    story.append(Spacer(1, 0.2*inch))
-    intro_text = f"This report was generated on {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}. It summarizes your recent interactions and sentiment trends with BridgeYield."
-    story.append(Paragraph(intro_text, styles['Normal']))
-    story.append(Spacer(1, 0.2*inch))
-    hr = HRFlowable(width="100%", thickness=1, lineCap=1, color=colors.grey, spaceBefore=1, spaceAfter=1)
-    story.append(hr)
-    story.append(Spacer(1, 0.2*inch))
+# ==============================================================================
+# 2. INITIAL SEED DATA FOR DEMO
+# ==============================================================================
 
-    if last_interaction:
-        story.append(Paragraph("Most Recent Interaction", styles['h2']))
-        story.append(Spacer(1, 0.1*inch))
-        last_prompt = f"<b>Your Prompt:</b> {last_interaction.get('prompt', 'N/A')}"
-        last_response = f"<b>BridgeYield's Response:</b> {last_interaction.get('response', 'N/A')}"
-        story.append(Paragraph(last_prompt, styles['Normal']))
-        story.append(Spacer(1, 0.1*inch))
-        story.append(Paragraph(last_response, styles['Normal']))
-        story.append(Spacer(1, 0.2*inch))
+INITIAL_FORESTS = [
+    {
+        "id": "cfug_kavre",
+        "name": "Shreejana Community Forest",
+        "district": "Kavrepalanchok",
+        "area_ha": 120,
+        "households": 245,
+        "main_species": "Sal (Shorea robusta), Chilaune (Schima wallichii)",
+        "forest_type": "sal_hill",
+        "management_level": "high",
+        "story": "Actively managed by a 15-member female committee since 1998, transforming a heavily eroded hillslope into a high-density native Sal forest. The community patrols the area on rotation to eliminate illegal logging.",
+        "co_benefits": ["cobenefit_women", "cobenefit_bio", "cobenefit_water"],
+        "price_usd": 12.50,
+        "available_credits": 620,
+        "sold_credits": 380,
+        "status": "Verified / Registered"
+    },
+    {
+        "id": "cfug_gorkha",
+        "name": "Himalayan Community Forest",
+        "district": "Gorkha",
+        "area_ha": 340,
+        "households": 410,
+        "main_species": "Katus (Castanopsis indica), Rhododendron, Oak",
+        "forest_type": "broadleaf_mixed",
+        "management_level": "medium",
+        "story": "Nestled in the sub-alpine buffer zones of Mt. Manaslu, this forest acts as a critical watershed for downriver community irrigation and preserves migratory pathways for snow leopards and red pandas.",
+        "co_benefits": ["cobenefit_bio", "cobenefit_livelihood"],
+        "price_usd": 14.00,
+        "available_credits": 1450,
+        "sold_credits": 150,
+        "status": "Verified / Registered"
+    },
+    {
+        "id": "cfug_ilam",
+        "name": "Laligurans Community Forest",
+        "district": "Ilam",
+        "area_ha": 85,
+        "households": 160,
+        "main_species": "Rhododendron (Laligurans), Uttis (Alnus nepalensis)",
+        "forest_type": "broadleaf_mixed",
+        "management_level": "high",
+        "story": "Famous for spectacular spring blossoms, this high-slope ecosystem prevents massive mountain landslides. Profits from carbon will support bio-tea farming micro-loans for low-income households.",
+        "co_benefits": ["cobenefit_women", "cobenefit_livelihood", "cobenefit_water"],
+        "price_usd": 15.50,
+        "available_credits": 480,
+        "sold_credits": 0,
+        "status": "Under Review"
+    },
+    {
+        "id": "cfug_chitwan",
+        "name": "Terai Buffer Community Forest",
+        "district": "Chitwan",
+        "area_ha": 280,
+        "households": 520,
+        "main_species": "Terai Sal, Saj (Terminalia alata), Sissoo",
+        "forest_type": "sal_terai",
+        "management_level": "high",
+        "story": "A vital buffer zone shielding Chitwan National Park. This forest is a verified wildlife corridor used daily by endangered Bengal Tigers and One-horned Rhinoceroses, combining forest protection with eco-tourism.",
+        "co_benefits": ["cobenefit_bio", "cobenefit_livelihood"],
+        "price_usd": 11.00,
+        "available_credits": 1850,
+        "sold_credits": 950,
+        "status": "Verified / Registered"
+    },
+    {
+        "id": "cfug_banke",
+        "name": "Bheri Riverbed Community Forest",
+        "district": "Banke",
+        "area_ha": 190,
+        "households": 310,
+        "main_species": "Khote Salla (Pinus roxburghii), Sissoo",
+        "forest_type": "pine",
+        "management_level": "medium",
+        "story": "A success story of community-led reforestation on sandbanks of the Bheri River. Reforesting has mitigated annual monsoon flooding for 300 households and generated sustainable resin-tapping livelihoods.",
+        "co_benefits": ["cobenefit_livelihood", "cobenefit_water"],
+        "price_usd": 9.80,
+        "available_credits": 750,
+        "sold_credits": 200,
+        "status": "Verified / Registered"
+    }
+]
 
-    if graph_image:
-        story.append(Paragraph("Your Sentiment Trend", styles['h2']))
-        graph_image.seek(0)
-        img = Image(graph_image, width=6*inch, height=3*inch)
-        story.append(img)
-        story.append(Spacer(1, 0.2*inch))
+# ==============================================================================
+# 3. STATE MANAGEMENT & SESSION INITIALIZATION
+# ==============================================================================
 
-    story.append(Paragraph("Full Interaction History", styles['h2']))
-    for entry in reversed(history):
-        story.append(hr)
-        entry_text = f"<b>Timestamp:</b> {entry['timestamp']}<br/><b>Detected Sentiment:</b> {entry['emotion'].capitalize()} ({entry['level']}%)<br/><b>Your Prompt:</b> {entry['prompt']}"
-        story.append(Paragraph(entry_text, styles['Normal']))
-        story.append(Spacer(1, 0.1*inch))
-    story.append(hr)
-    story.append(Spacer(1, 0.3*inch))
-    story.append(Paragraph("Path to Improvement", styles['h2']))
-    improvement_text = "Financial well-being is a journey of continuous learning and adaptation. Reviewing your sentiment trends can offer insights into your emotional responses to financial topics. Use this awareness to build a more resilient and confident financial strategy. Stay consistent, keep tracking your goals, and remember that every step forward, no matter how small, is progress."
-    story.append(Paragraph(improvement_text, styles['Justify']))
+if "lang" not in st.session_state:
+    st.session_state.lang = "en"
 
-    doc.build(story)
-    buffer.seek(0)
-    return buffer
+if "user_role" not in st.session_state:
+    st.session_state.user_role = "visitor" # visitor, steward, buyer, admin
 
-def set_background_and_styles():
+if "steward_cfug_id" not in st.session_state:
+    st.session_state.steward_cfug_id = None
+
+if "forests_data" not in st.session_state:
+    st.session_state.forests_data = list(INITIAL_FORESTS)
+
+if "buyer_portfolio" not in st.session_state:
+    st.session_state.buyer_portfolio = [] # items like {"forest_id": ..., "credits": ..., "price": ..., "date": ...}
+
+if "notifications" not in st.session_state:
+    st.session_state.notifications = []
+
+if "chatbot_history" not in st.session_state:
+    st.session_state.chatbot_history = [
+        {"role": "assistant", "content": "Namaste! Welcome to VanCarbon Sahayata. Ask me anything about community forest carbon trading in Nepal. (तपाईं नेपालीमा पनि सोध्न सक्नुहुन्छ)"}
+    ]
+
+# Helper for translation strings
+def t(key):
+    return TRANSLATIONS[st.session_state.lang].get(key, key)
+
+st.markdown(CSS_THEME, unsafe_allow_html=True)
+
+# ==============================================================================
+# 4. CUSTOM HEADER & NAVIGATION
+# ==============================================================================
+
+# Bilingual Toggle Button in Header
+header_cols = st.columns([0.7, 0.15, 0.15])
+with header_cols[0]:
     st.markdown(
-        """
-        <style>
-        @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;600;700&display=swap');
-        @import url('https://fonts.googleapis.com/css2?family=Merriweather:wght@300;400;700&display=swap');
-
-        @keyframes float-animation {
-            0% { transform: translateY(0); }
-            50% { transform: translateY(-10px); }
-            100% { transform: translateY(0); }
-        }
-
-        .stApp {
-            background: #000000;
-            font-family: 'Montserrat', sans-serif;
-            color: #FFFFFF;
-        }
-
-        h1, h2, h3, h4, h5, h6, .stMarkdown, label {
-            font-family: 'Merriweather', serif;
-            color: #FFFFFF;
-        }
-        
-        .stButton>button {
-            background: #000000;
-            color: #FFFFFF;
-            border-radius: 8px;
-            border: 1px solid #FFFFFF;
-            padding: 10px 20px;
-            font-size: 16px;
-            font-weight: bold;
-            transition: all 0.2s ease-in-out;
-            box-shadow: 0 4px 6px rgba(255, 255, 255, 0.1);
-        }
-        .stButton>button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 6px 12px rgba(255, 255, 255, 0.2);
-            background: #FFFFFF;
-            color: #000000;
-        }
-
-        [data-testid="stDownloadButton"] button {
-            background: #000000;
-            color: #FFFFFF;
-            border-radius: 8px;
-            border: 1px solid #FFFFFF;
-            padding: 10px 20px;
-            font-size: 16px;
-            font-weight: bold;
-            transition: all 0.2s ease-in-out;
-            box-shadow: 0 4px 6px rgba(255, 255, 255, 0.1);
-        }
-
-        [data-testid="stDownloadButton"] button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 6px 12px rgba(255, 255, 255, 0.2);
-            background: #FFFFFF;
-            color: #000000;
-        }
-        
-        .stTextInput>div>div>input, .stTextArea>div>div>textarea, .stSelectbox>div>div>div {
-            border-radius: 8px;
-            border: 1px solid #FFFFFF;
-            padding: 10px;
-            background-color: #1E1E1E;
-        }
-        .stTextInput>div>div>input::placeholder, .stTextArea>div>div>textarea::placeholder {
-            color: #FFFFFF;
-            opacity: 0.7;
-        }
-        
-        /* MODIFIED: Placeholder for signup/signin to be white */
-        .auth-content-container .stTextInput input::placeholder {
-            color: white !important;
-        }
-        
-        /* MODIFIED: Placeholder for Download PDF to be black */
-        .download-button-placeholder .stDownloadButton button::placeholder {
-            color: black !important;
-        }
-
-        .auth-content-container {
-            background-color: rgba(25, 25, 25, 0.8);
-            backdrop-filter: blur(0px); /* MODIFIED: Removed blur */
-            border-radius: 15px;
-            padding: 30px;
-            margin: 20px auto;
-            max-width: 450px;
-            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
-            text-align: center;
-        }
-        .main-app-content-container {
-            background-color: rgba(25, 25, 25, 0.8);
-            backdrop-filter: blur(8px);
-            border-radius: 15px;
-            padding: 30px;
-            margin: 20px auto;
-            max-width: 800px;
-            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
-            color: #FFFFFF;
-        }
-        
-        .text-output-container {
-            background-color: #FFFFFF;
-            padding: 20px;
-            border-radius: 10px;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-            margin-top: 20px;
-        }
-        .text-output-container h4, .text-output-container p, .text-output-container li, .text-output-container div {
-            color: #000000 !important;
-        }
-
-        .feature-item .icon-img {
-            height: 60px;
-            margin-bottom: 10px;
-            display: block;
-            margin-left: auto;
-            margin-right: auto;
-            animation: float-animation 3s ease-in-out infinite;
-            filter: brightness(0) invert(1);
-        }
-        
-        .app-footer {
-            position: fixed;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #111111;
-            color: #FFFFFF;
-            text-align: center;
-            padding: 10px;
-            font-size: 14px;
-            border-top: 1px solid #333333;
-            z-index: 1000;
-        }
-        .stApp {
-            padding-bottom: 50px;
-        }
-        
-        header.st-emotion-cache-1gh8zsi, div.st-emotion-cache-z5inrg { display: none !important; }
-        div.st-emotion-cache-fis6y8 { padding-top: 0 !important; }
-        .st-emotion-cache-fg4lbf { max-width: 1000px !important; padding-left: 0 !important; padding-right: 0 !important; }
-        
-        .quick-login-container {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            padding: 20px;
-            background-color: rgba(25, 25, 25, 0.9);
-            border-radius: 15px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
-            margin-top: 10px;
-        }
-        </style>
+        f"""
+        <div class='flex items-center space-x-3 py-4 animated-fade-in-up'>
+            <span class='text-4xl'>🌲</span>
+            <div>
+                <h1 class='text-3xl font-extrabold tracking-tight text-white m-0'>{t("title")}</h1>
+                <p class='text-xs font-semibold uppercase tracking-widest text-emerald-400'>{t("subtitle")}</p>
+            </div>
+        </div>
         """,
         unsafe_allow_html=True
     )
 
-pin_point_statements = {
-    "Investing": "Analyze your risk tolerance before making any investment.",
-    "Budgeting": "A solid budget is the foundation of all financial planning.",
-    "Goals": "Focus on the goal, not the target.",
-    "Retirement Planning": "Start saving for retirement as early as possible to take advantage of compound interest.",
-    "Debt Management": "Prioritize high-interest debt and create a clear plan to pay it off.",
-    "Estate Planning": "Secure your family's future with a will and clear estate plan.",
-    "Tax Strategy": "Understand your tax obligations and explore legal deductions to optimize your finances.",
-    "Emergency Fund": "Aim to save at least 3-6 months of living expenses in an easily accessible emergency fund."
-}
+with header_cols[1]:
+    # Language Toggle Switcher
+    lang_label = "नेपाली" if st.session_state.lang == "en" else "English"
+    if st.button(lang_label, key="bilingual_toggle_btn"):
+        st.session_state.lang = "ne" if st.session_state.lang == "en" else "en"
+        st.rerun()
 
-def show_auth_page():
-    set_background_and_styles()
+with header_cols[2]:
+    # Role / Profile Reset
+    if st.session_state.user_role != "visitor":
+        if st.button("🚪 Logout / Reset", key="logout_btn"):
+            st.session_state.user_role = "visitor"
+            st.session_state.steward_cfug_id = None
+            st.success("Logged out successfully!")
+            st.rerun()
+
+# Dynamic Sidebar with Quick Demo Login Controls
+with st.sidebar:
+    st.markdown(f"### ⚙️ {t('demo_credentials')}")
+    st.info(f"👉 **VanCarbon** is a hybrid prototype optimized for Hackathon demonstrations.")
+
+    col_demo1, col_demo2 = st.columns(2)
+    with col_demo1:
+        if st.button("Steward Demo", key="quick_steward_demo"):
+            st.session_state.user_role = "steward"
+            st.session_state.steward_cfug_id = "cfug_kavre"
+            st.success("Logged in as Shreejana CFUG Steward!")
+            st.rerun()
+    with col_demo2:
+        if st.button("Buyer Demo", key="quick_buyer_demo"):
+            st.session_state.user_role = "buyer"
+            st.success("Logged in as Global Impact Buyer!")
+            st.rerun()
+
+    st.markdown("---")
+    st.markdown("### 🏆 Award-Winning UI Design Notes")
+    st.write("We adopt a dark eco-luxury theme with glassmorphism panels, inspired by elite portfolios on aWWWards. Fully responsive and mobile-first ready.")
     
-    # --- MODIFIED: Top Right Login button to show username input directly ---
-    _, col2 = st.columns([0.8, 0.2])
-    with col2:
-        if st.button("Quick Login", key="top_right_login_btn"):
-            st.session_state.show_quick_login_input = not st.session_state.show_quick_login_input
-            st.session_state.auth_view = "Login"
+    # Show active user info
+    if st.session_state.user_role != "visitor":
+        st.markdown("---")
+        st.markdown(f"**Logged In As:** `{st.session_state.user_role.upper()}`")
+        if st.session_state.steward_cfug_id:
+            st.markdown(f"**Managing Forest ID:** `{st.session_state.steward_cfug_id}`")
 
-    if st.session_state.show_quick_login_input:
-        st.markdown("<div class='quick-login-container'>", unsafe_allow_html=True)
-        st.write("Enter your username to log in quickly.")
-        quick_login_username = st.text_input("Username", key="quick_login_user", placeholder="Enter your username")
-        if st.button("Quick Login", key="quick_login_btn", use_container_width=True):
-            if quick_login_username:
-                success, message, is_admin = login_by_username_only(quick_login_username)
-                if success:
-                    st.session_state.authenticated = True
-                    st.session_state.username = quick_login_username
-                    st.session_state.is_admin = is_admin
-                    st.session_state.page = "main_app"
-                    st.session_state.show_quick_login_input = False
-                    st.rerun()
-                else:
-                    st.error(message)
-            else:
-                st.warning("Please enter a username.")
-        st.markdown("</div>", unsafe_allow_html=True)
+# ==============================================================================
+# 5. MAIN NAVIGATION INTERFACE (Streamlit Tabs)
+# ==============================================================================
 
+tab1, tab2, tab3, tab4 = st.tabs([
+    f"🏠 {t('home')}",
+    f"📈 {t('community_dashboard')}",
+    f"🛒 {t('marketplace')}",
+    f"🛡️ {t('about')}"
+])
 
+# ==============================================================================
+# 6. TAB 1: LANDING / HOME PAGE
+# ==============================================================================
+with tab1:
+    # Modern Hero Section
     st.markdown(
-        """
-        <div style="display: flex; flex-direction: column; align-items: center; text-align: center; margin-top: 20px; margin-bottom: 40px;">
-            <img src="https://static.vecteezy.com/system/resources/thumbnails/013/760/485/small/abstract-connection-logo-illustration-in-trendy-and-minimal-style-png.png" style="height: 60px; margin-bottom: 10px; filter: brightness(0) invert(1);">
-            <h1 style='font-size: 3.5em; color: #FFFFFF;'>BridgeYield</h1>
-            <p style='font-size: 1.2em; color: #FFFFFF;'>Unlock Your Financial Potential</p>
+        f"""
+        <div class='glass-card text-center my-6 py-12 animated-fade-in-up glow-mint'>
+            <span class='text-6xl animated-float inline-block my-4'>🏔️🌲</span>
+            <h1 class='text-5xl md:text-6xl font-extrabold text-white leading-tight mb-4'>
+                Bridging the Himalayas to <span class='text-emerald-400'>Global Carbon Markets</span>
+            </h1>
+            <p class='text-xl text-gray-300 max-w-3xl mx-auto mb-8 font-light'>
+                {t("tagline")}
+            </p>
+            <div class='flex flex-wrap justify-center gap-4 mb-10'>
+                <div class='p-1 rounded-full bg-gradient-to-r from-emerald-500 to-green-600 shadow-lg'>
+                    <button class='px-8 py-3 bg-gray-950 hover:bg-opacity-90 text-white font-bold rounded-full transition-all' onclick='alert("Use the Community Dashboard tab to simulate forest steward interactions.")'>
+                        {t("join_community")}
+                    </button>
+                </div>
+            </div>
+
+            <div class='grid grid-cols-2 md:grid-cols-4 gap-4 mt-8 border-t border-gray-800 pt-8'>
+                <div class='p-4'>
+                    <span class='text-3xl md:text-4xl font-bold text-emerald-400 block'>22,000+</span>
+                    <span class='text-xs uppercase text-gray-400 tracking-wider font-semibold'>Community Forests in Nepal</span>
+                </div>
+                <div class='p-4'>
+                    <span class='text-3xl md:text-4xl font-bold text-emerald-400 block'>2.2M+ Hectares</span>
+                    <span class='text-xs uppercase text-gray-400 tracking-wider font-semibold'>Sustainably Protected Land</span>
+                </div>
+                <div class='p-4'>
+                    <span class='text-3xl md:text-4xl font-bold text-emerald-400 block'>350,000 tCO₂e</span>
+                    <span class='text-xs uppercase text-gray-400 tracking-wider font-semibold'>Potential Annual Offsets</span>
+                </div>
+                <div class='p-4'>
+                    <span class='text-3xl md:text-4xl font-bold text-emerald-400 block'>$4.5M USD</span>
+                    <span class='text-xs uppercase text-gray-400 tracking-wider font-semibold'>Direct Community Climate Finance</span>
+                </div>
+            </div>
         </div>
-        """, unsafe_allow_html=True
+        """,
+        unsafe_allow_html=True
+    )
+    
+    # SDG Alignment Highlight Section
+    st.markdown(
+        f"""
+        <div class='my-12 animated-fade-in-up'>
+            <div class='text-center mb-8'>
+                <h2 class='text-3xl font-bold text-white'>{t("sdg_badges")}</h2>
+                <p class='text-sm text-gray-400 max-w-xl mx-auto mt-2'>
+                    Every VanCarbon project goes beyond simple offsets to drive multi-dimensional UN Sustainable Development Goals inside Nepal.
+                </p>
+            </div>
+
+            <div class='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-6'>
+                <div class='glass-card p-6 border-t-4 border-red-500 text-center'>
+                    <span class='text-4xl block mb-3'>🚨</span>
+                    <h3 class='text-lg font-bold text-white mb-2'>{t("sdg_1")}</h3>
+                    <p class='text-xs text-gray-400'>Direct household revenue sharing mitigates extreme seasonal poverty.</p>
+                </div>
+                <div class='glass-card p-6 border-t-4 border-orange-500 text-center'>
+                    <span class='text-4xl block mb-3'>👩🏽‍💻</span>
+                    <h3 class='text-lg font-bold text-white mb-2'>{t("sdg_5")}</h3>
+                    <p class='text-xs text-gray-400'>Promoting 50%+ female forest user group leadership positions across Nepal.</p>
+                </div>
+                <div class='glass-card p-6 border-t-4 border-teal-500 text-center'>
+                    <span class='text-4xl block mb-3'>⚖️</span>
+                    <h3 class='text-lg font-bold text-white mb-2'>{t("sdg_10")}</h3>
+                    <p class='text-xs text-gray-400'>Equitable distribution to indigenous and forest-dependent communities.</p>
+                </div>
+                <div class='glass-card p-6 border-t-4 border-green-500 text-center'>
+                    <span class='text-4xl block mb-3'>🌍</span>
+                    <h3 class='text-lg font-bold text-white mb-2'>{t("sdg_13")}</h3>
+                    <p class='text-xs text-gray-400'>IPCC validated biological sequestration tracking in sub-alpine environments.</p>
+                </div>
+                <div class='glass-card p-6 border-t-4 border-green-700 text-center'>
+                    <span class='text-4xl block mb-3'>🐆</span>
+                    <h3 class='text-lg font-bold text-white mb-2'>{t("sdg_15")}</h3>
+                    <p class='text-xs text-gray-400'>Sustaining active buffers for endangered Snow Leopards and Tigers.</p>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True
     )
 
-    col1, col2 = st.columns(2)
-    with col1:
-        if st.button("Paid Plan", key="paid_plan_btn", use_container_width=True): st.info("COMING SOON")
-    with col2:
-        if st.button("Login Below FOR FREE", key="login_free_btn", use_container_width=True): st.info("SCROLL A BIT DOWN BELOW")
-
-    st.markdown("""
-        <div class='feature-grid' style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; margin: 30px auto; max-width: 900px;">
-            <div class="feature-item" style="text-align: center;"><img src="https://png.pngtree.com/png-vector/20220619/ourmid/pngtree-business-acounting-money-mobile-cash-logo-vector-template-png-image_5225351.png" class="icon-img"><h3>Custom Investment Strategies</h3><p>Tailored guidance based on your financial aspirations.</p></div>
-            <div class="feature-item" style="text-align: center;"><img src="https://static.vecteezy.com/system/resources/thumbnails/035/861/087/small_2x/simple-people-icon-in-black-and-grey-colors-png.png" class="icon-img"><h3>AI-Powered Market Insights</h3><p>Predictive analysis to help you stay ahead of trends.</p></div>
-            <div class="feature-item" style="text-align: center;"><img src="https://www.freeiconspng.com/thumbs/growth-icon/growth-icon-17.png" class="icon-img"><h3>Budgeting and Savings Tools</h3><p>Manage your expenses with smart, automated tools.</p></div>
-            <div class="feature-item" style="text-align: center;"><img src="https://static.vecteezy.com/system/resources/thumbnails/036/105/045/small_2x/artificial-intelligence-ai-processor-chip-icon-symbol-for-graphic-design-logo-web-site-social-media-png.png" class="icon-img"><h3>Financial Goal Tracking</h3><p>Visually track your progress toward long-term goals.</p></div>
-        </div>
-    """, unsafe_allow_html=True)
-
-
-    st.markdown("<div class='auth-content-container' id='auth-section'>", unsafe_allow_html=True)
-
-    # --- MODIFIED: Replaced st.tabs with state-driven buttons for better control ---
-    auth_view = st.session_state.get('auth_view', 'Login')
-    cols = st.columns(2)
-    with cols[0]:
-        if st.button("Login", use_container_width=True, type="secondary" if auth_view != "Login" else "primary"):
-            st.session_state.auth_view = "Login"
-            st.rerun()
-    with cols[1]:
-        if st.button("Sign Up", use_container_width=True, type="secondary" if auth_view != "Sign Up" else "primary"):
-            st.session_state.auth_view = "Sign Up"
-            st.rerun()
-    
-    st.markdown("<hr style='opacity:0.1; margin-top:1rem; margin-bottom:1rem;'>", unsafe_allow_html=True)
-
-    if st.session_state.signup_success_message:
-        st.success(st.session_state.signup_success_message)
-        st.session_state.signup_success_message = None
-
-    if auth_view == "Login":
-        st.subheader("Login to Your Account")
-        login_username = st.text_input("Username", key="login_user", placeholder="Enter your username")
-        login_password = st.text_input("Password", type="password", key="login_pass", placeholder="Enter your password")
-        if st.button("Login", key="login_btn", use_container_width=True):
-            if login_username and login_password:
-                success, message, is_admin = login(login_username, login_password)
-                if success:
-                    st.session_state.authenticated = True
-                    st.session_state.username = login_username
-                    st.session_state.is_admin = is_admin
-                    st.session_state.page = "main_app" if not is_admin else "admin_dashboard"
-                    st.rerun()
-                else: st.error(message)
-            else: st.warning("Please fill in all fields")
-
-    elif auth_view == "Sign Up":
-        st.subheader("Create New Account")
-        signup_username = st.text_input("Choose Username", key="signup_user", placeholder="Create a username")
-        signup_email = st.text_input("Email Address", key="signup_email", placeholder="Enter your email")
-        signup_password = st.text_input("Choose Password", type="password", key="signup_pass", placeholder="Create a strong password")
-        signup_confirm = st.text_input("Confirm Password", type="password", key="signup_confirm", placeholder="Confirm your password")
-
-        if st.button("Create Account", key="signup_btn", use_container_width=True):
-            if all([signup_username, signup_email, signup_password, signup_confirm]):
-                if signup_password != signup_confirm: st.error("Passwords don't match!")
-                elif len(signup_password) < 6: st.error("Password must be at least 6 characters long!")
-                else:
-                    success, message = signup(signup_username, signup_password, signup_email)
-                    if success:
-                        st.session_state.signup_success_message = message
-                        st.session_state.auth_view = "Login"
-                        st.rerun()
-                    else: st.error(message)
-            else: st.warning("Please fill in all fields")
-    st.markdown("</div>", unsafe_allow_html=True)
-
-def show_main_app():
-    username = st.session_state.username
-    set_background_and_styles()
-    
-    header_cols = st.columns([0.85, 0.15])
-    with header_cols[0]:
+# ==============================================================================
+# 7. TAB 2: COMMUNITY FOREST USER GROUP DASHBOARD
+# ==============================================================================
+with tab2:
+    if st.session_state.user_role != "steward":
+        # Interactive Login Interface
         st.markdown(
-            """
-            <div style="display: flex; align-items: center; height: 50px;">
-                <img src="https://static.vecteezy.com/system/resources/thumbnails/013/760/485/small/abstract-connection-logo-illustration-in-trendy-and-minimal-style-png.png" style="height: 30px; margin-right: 10px; filter: brightness(0) invert(1);">
-                <div style="font-family: 'Merriweather', serif; font-size: 24px; font-weight: bold; color: #FFFFFF;">BridgeYield</div>
+            f"""
+            <div class='glass-card max-w-lg mx-auto text-center my-12 animated-fade-in-up'>
+                <span class='text-5xl block mb-4'>🔑</span>
+                <h2 class='text-2xl font-bold text-white mb-4'>Community Steward Login</h2>
+                <p class='text-sm text-gray-400 mb-6'>
+                    Access your Community Forest User Group (CFUG) dashboard to estimate carbon credits and publish listings to the global marketplace.
+                </p>
             </div>
-            """, unsafe_allow_html=True
+            """,
+            unsafe_allow_html=True
         )
-    with header_cols[1]:
-        if st.button("Logout", key="logout_btn_top"):
-            for key in list(st.session_state.keys()):
-                if key not in ['auth_view']: del st.session_state[key]
-            st.session_state.page = "auth"
-            st.rerun()
 
-    st.markdown("<div class='main-app-content-container'>", unsafe_allow_html=True)
-    st.markdown("<br>", unsafe_allow_html=True)
-    welcome_col, prompt_col = st.columns([1, 2])
-    
-    with welcome_col:
-        st.title(f"Welcome back, {username}!")
-        st.markdown("Your personal financial AI companion")
-        st.markdown("---")
-        # MODIFIED: Text within selectbox is also white
-        st.markdown(
-            """
-            <style>
-            .stSelectbox>div>div>div {
-                color: #FFFFFF !important;
-            }
-            </style>
-            """, unsafe_allow_html=True
-        )
-        selected_category = st.selectbox("Choose a category to focus on:", list(pin_point_statements.keys()))
-
-    with prompt_col:
-        st.subheader("What's on your mind?")
-        prompt_and_mic_cols = st.columns([0.1, 1])
-        with prompt_and_mic_cols[0]:
-            if st.button("🎤"):
-                st.session_state.transcribed_text = ""
-                st.session_state.uploaded_file_text = ""
-        with prompt_and_mic_cols[1]:
-            final_input = st.session_state.uploaded_file_text or st.session_state.transcribed_text
-            user_input = st.text_area("", value=final_input, height=100, placeholder="Share your thoughts, feelings, or experiences about your financial journey...", key="user_input_text")
-
-        with st.expander("Upload a File"):
-            uploaded_audio = st.file_uploader("Upload a voice message (.wav)", type=["wav"])
-            uploaded_text_file = st.file_uploader("Upload a text file (.txt)", type=["txt"])
-            col_audio, col_text = st.columns(2)
-            with col_audio:
-                if uploaded_audio and st.button("Transcribe Voice", use_container_width=True):
-                    with st.spinner("Transcribing your voice..."):
-                        transcribed = transcribe_audio_file(uploaded_audio)
-                        if transcribed.startswith("Error:"): st.error(transcribed)
-                        else:
-                            st.session_state.transcribed_text = transcribed
-                            st.session_state.uploaded_file_text = ""
-                        st.success("Voice transcribed successfully!")
-            with col_text:
-                if uploaded_text_file and st.button("Process Text File", use_container_width=True):
-                    with st.spinner("Processing text file..."):
-                        file_content = uploaded_text_file.read().decode("utf-8")
-                        st.session_state.uploaded_file_text = file_content
-                        st.session_state.transcribed_text = ""
-                        st.success("Text file processed successfully!")
-
-        if st.button("Talk to BridgeYield", use_container_width=True, key="talk_btn"):
-            input_to_process = st.session_state.user_input_text.strip()
-            if not input_to_process:
-                st.warning("Please enter something to share, upload a voice message, or a text file.")
-            else:
-                with st.spinner("BridgeYield is thinking..."):
-                    emotion, score = detect_emotion(input_to_process)
-                    emotional_level = round(score * 100)
-                    selected_statement = pin_point_statements[selected_category]
-                    response = get_gemini_response(input_to_process, selected_statement)
-                    st.session_state.financial_data = generate_financial_metrics(len(input_to_process), score)
-
-                    if response:
-                        audio_path = generate_audio_file(response, username)
-                        st.session_state.last_output = {"emotion": emotion, "score": score, "is_crisis": is_crisis(input_to_process), "selected_statement": selected_statement, "response": response, "audio_path": audio_path}
-                        st.session_state.last_interaction = {"prompt": input_to_process, "response": response}
-                        st.session_state.user_interaction_history.append({"prompt": input_to_process, "emotion": emotion, "level": emotional_level, "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
-                        st.session_state.emotional_levels_for_graph.append(emotional_level)
-                        save_user_journal(username, input_to_process, emotion, score, response)
-                        st.session_state.transcribed_text = ""
-                        st.session_state.uploaded_file_text = ""
-                        st.rerun()
-
-    if st.session_state.last_output:
-        st.markdown("---")
-        st.subheader("Your Latest Analysis")
-        output = st.session_state.last_output
-        financials = st.session_state.financial_data
-        # MODIFIED: Adjusted column widths to prevent overlap
-        col1, col2, col3 = st.columns([1, 1.8, 1.3])
-        with col1:
-            st.markdown(f"**Sentiment Detected:** <span style='font-size:20px; color: #FFFFFF;'>{output['emotion'].capitalize()}</span>", unsafe_allow_html=True)
-            st.markdown(f"**Confidence Level:** <span style='font-size:20px; color: #FFFFFF;'>{round(output['score']*100)}%</span>", unsafe_allow_html=True)
-            if output['is_crisis']: st.error("**Crisis Detected!** Please reach out to a mental health professional immediately.")
-            st.markdown("### **Liquidity**", unsafe_allow_html=True)
-            st.markdown(f"**Current**: ${financials['liquidity_current']:,}", unsafe_allow_html=True)
-            st.markdown(f"**Simulated**: ${financials['liquidity_simulated']:,}", unsafe_allow_html=True)
-            st.markdown("### **Frequency**", unsafe_allow_html=True)
-            freq_fig, freq_ax = plt.subplots(figsize=(6, 3))
-            freq_ax.bar(np.arange(1, 11), np.random.randint(10, 100, size=10), color='#FFFFFF')
-            freq_ax.set_facecolor('#1E1E1E'); freq_fig.patch.set_facecolor('#1E1E1E')
-            freq_ax.tick_params(axis='x', colors='white'); freq_ax.tick_params(axis='y', colors='white')
-            for spine in ['left', 'bottom']: freq_ax.spines[spine].set_color('white')
-            for spine in ['top', 'right']: freq_ax.spines[spine].set_color('#1E1E1E')
-            st.pyplot(freq_fig); plt.close(freq_fig)
-            st.markdown("### **Risk Profile**", unsafe_allow_html=True)
-            st.markdown(f"**Liquid**: {financials['risk_liquid']}%", unsafe_allow_html=True)
-            st.markdown(f"**Illiquid**: {financials['risk_illiquid']}%", unsafe_allow_html=True)
-            st.markdown(f"**Ratio**: {financials['risk_ratio']}", unsafe_allow_html=True)
-        with col2:
-            st.markdown("<div class='text-output-container'>", unsafe_allow_html=True)
-            st.markdown(f"**Insight for you:** _{output['selected_statement']}_")
-            st.markdown(f"**BridgeYield's Response:** <div>{output['response']}</div>", unsafe_allow_html=True)
+        # Interactive option selectors
+        st_col1, st_col2 = st.columns(2)
+        with st_col1:
+            st.markdown("<div class='glass-card'>", unsafe_allow_html=True)
+            st.subheader("Sign In as Existing Steward")
+            selected_cfug_login = st.selectbox(
+                "Select Community Forest Group",
+                options=[f["id"] for f in st.session_state.forests_data],
+                format_func=lambda x: next(f["name"] for f in st.session_state.forests_data if f["id"] == x)
+            )
+            if st.button("Enter Steward Panel", key="steward_login_action"):
+                st.session_state.user_role = "steward"
+                st.session_state.steward_cfug_id = selected_cfug_login
+                st.success(f"Welcome back, Steward of {selected_cfug_login}!")
+                st.rerun()
             st.markdown("</div>", unsafe_allow_html=True)
-            st.markdown("---")
-            st.markdown("### **Suggested Actions**", unsafe_allow_html=True)
-            for action in financials['suggested_actions']: st.markdown(f" - **{action}**", unsafe_allow_html=True)
-        with col3:
-            st.markdown(f"**Audio Response:**", unsafe_allow_html=True)
-            if output['audio_path']: st.audio(output['audio_path'])
-            else: st.info("Audio generation failed. Displaying text response instead.")
-            st.markdown("---"); st.subheader("Your Sentiment Trend")
-            if st.session_state.emotional_levels_for_graph:
-                fig, ax = plt.subplots(figsize=(8, 4))
-                ax.plot(st.session_state.emotional_levels_for_graph, marker='o', linestyle='-', color='#FFFFFF')
-                ax.set_title("Interaction Sentiment Level Over Time", color='#FFFFFF'); ax.set_xlabel("Interaction Count", color='#FFFFFF'); ax.set_ylabel("Sentiment Level (%)", color='#FFFFFF')
-                ax.grid(True, linestyle='--', alpha=0.7, color='#555555'); ax.set_facecolor('#1E1E1E'); fig.patch.set_facecolor('#1E1E1E')
-                ax.tick_params(axis='x', colors='white'); ax.tick_params(axis='y', colors='white')
-                for spine in ['left', 'bottom']: ax.spines[spine].set_color('white')
-                for spine in ['top', 'right']: ax.spines[spine].set_color('#1E1E1E')
+
+        with st_col2:
+            st.markdown("<div class='glass-card'>", unsafe_allow_html=True)
+            st.subheader("Register / Onboard New Forest")
+            with st.form("forest_onboarding_form"):
+                new_name = st.text_input("Community Forest Name (e.g. Shreejana Community Forest)")
+                new_district = st.text_input("Nepal District")
+                new_area = st.number_input("Area (Hectares)", min_value=1.0, value=50.0)
+                new_households = st.number_input("Beneficiary Households", min_value=1, value=100)
+                new_species = st.text_input("Dominant Canopy Species")
+                new_type = st.selectbox("Forest Type", options=list(ECOZONE_CARBON_FACTORS.keys()), format_func=lambda x: TRANSLATIONS["en"].get(x, x))
+                new_mgt = st.selectbox("Management Rigor", options=["high", "medium", "low"], format_func=lambda x: TRANSLATIONS["en"].get(x, x))
+
+                if st.form_submit_button("Register New CFUG & Login"):
+                    if not new_name or not new_district:
+                        st.error("Please fill in the Forest Name and District.")
+                    else:
+                        new_id = "cfug_" + new_name.lower().replace(" ", "_")
+                        new_forest_obj = {
+                            "id": new_id,
+                            "name": new_name,
+                            "district": new_district,
+                            "area_ha": new_area,
+                            "households": new_households,
+                            "main_species": new_species,
+                            "forest_type": new_type,
+                            "management_level": new_mgt,
+                            "story": f"A proud newly registered community forest of {new_district}, Nepal. Safely managed by local stewards and households committed to climate preservation.",
+                            "co_benefits": ["cobenefit_bio", "cobenefit_livelihood"],
+                            "price_usd": 12.00,
+                            "available_credits": int(new_area * 5),
+                            "sold_credits": 0,
+                            "status": "Under Review"
+                        }
+                        st.session_state.forests_data.append(new_forest_obj)
+                        st.session_state.user_role = "steward"
+                        st.session_state.steward_cfug_id = new_id
+                        st.success(f"Successfully Onboarded & Logged In: {new_name}!")
+                        st.rerun()
+            st.markdown("</div>", unsafe_allow_html=True)
+
+    else:
+        # STEWARD IS LOGGED IN
+        current_id = st.session_state.steward_cfug_id
+        forest = next((f for f in st.session_state.forests_data if f["id"] == current_id), None)
+
+        if not forest:
+            st.error("Steward context invalid. Resetting.")
+            st.session_state.user_role = "visitor"
+            st.session_state.steward_cfug_id = None
+            st.rerun()
+
+        st.markdown(
+            f"""
+            <div class='glass-card my-6 py-8 animated-fade-in-up glow-mint'>
+                <div class='flex flex-wrap justify-between items-center'>
+                    <div>
+                        <span class='text-xs font-semibold uppercase tracking-widest text-emerald-400'>ACTIVE STEWARD PORTAL</span>
+                        <h1 class='text-4xl font-extrabold text-white m-0'>{forest["name"]}</h1>
+                        <p class='text-sm text-gray-300 mt-1'>🌎 District: <strong>{forest["district"]}</strong> | 👨‍👩‍👧‍👦 Households: <strong>{forest["households"]}</strong></p>
+                    </div>
+                    <div class='px-4 py-2 rounded-full border border-yellow-500 bg-yellow-500 bg-opacity-10 text-yellow-500 font-semibold text-sm'>
+                        ⚠️ Certification: {forest["status"]}
+                    </div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+        # Calculate dynamic scientific carbon stock metrics
+        metrics = calculate_carbon_metrics(forest["area_ha"], forest["forest_type"], forest["management_level"])
+
+        # Interactive Dashboard Metrics Cards
+        col_m1, col_m2, col_m3, col_m4 = st.columns(4)
+        with col_m1:
+            st.metric(label=t("total_estimated_carbon"), value=f"{int(metrics['total_tCO2e']):,} tCO₂e")
+        with col_m2:
+            st.metric(label=t("potential_annual_credits"), value=f"{int(metrics['potential_annual_credits']):,} tCO₂e")
+        with col_m3:
+            total_rev = forest["sold_credits"] * forest["price_usd"]
+            st.metric(label=t("revenue_received"), value=f"${total_rev:,.2f} USD")
+        with col_m4:
+            st.metric(label="Active Listed Credits", value=f"{forest['available_credits']:,} tCO₂e")
+
+        # Interactive Section: Asset Detail Editor & AI Estimator
+        sub_tab1, sub_tab2, sub_tab3 = st.tabs([
+            f"🌲 {t('forest_assets')} & {t('ai_estimator')}",
+            f"💰 {t('list_credits')}",
+            f"📊 {t('benefit_sharing')}"
+        ])
+
+        with sub_tab1:
+            st.markdown("<div class='glass-card'>", unsafe_allow_html=True)
+            st.subheader("Edit Forest Inventory & Run AI Sequestration Engine")
+
+            col_fe1, col_fe2 = st.columns(2)
+            with col_fe1:
+                edit_area = st.slider("Update Area (Hectares)", min_value=1.0, max_value=2000.0, value=float(forest["area_ha"]), step=5.0)
+                edit_type = st.selectbox("Update Vegetation Type", options=list(ECOZONE_CARBON_FACTORS.keys()), index=list(ECOZONE_CARBON_FACTORS.keys()).index(forest["forest_type"]), format_func=lambda x: TRANSLATIONS["en"].get(x, x))
+                edit_mgt = st.selectbox("Update Management Rigor", options=["high", "medium", "low"], index=["high", "medium", "low"].index(forest["management_level"]), format_func=lambda x: TRANSLATIONS["en"].get(x, x))
+
+                # Apply updates to session state
+                if st.button("Apply Updates & Recalculate"):
+                    forest["area_ha"] = edit_area
+                    forest["forest_type"] = edit_type
+                    forest["management_level"] = edit_mgt
+                    st.success("Forest inventory variables updated successfully!")
+                    st.rerun()
+
+            with col_fe2:
+                # Biomass Distribution Pie Chart
+                st.write("**AI Sequestration & Carbon Pool Partitioning**")
+
+                # Re-calculate with current slider values for live response
+                live_metrics = calculate_carbon_metrics(edit_area, edit_type, edit_mgt)
+
+                fig, ax = plt.subplots(figsize=(6, 4))
+                fig.patch.set_facecolor('#040803')
+                ax.set_facecolor('#040803')
+
+                labels = ['Above Ground (AGB)', 'Below Ground (BGB)', 'Soil Organic (SOC)']
+                sizes = [live_metrics['agb_carbon'], live_metrics['bgb_carbon'], live_metrics['soc_carbon']]
+                colors_list = ['#10b981', '#059669', '#047857']
+
+                wedges, texts, autotexts = ax.pie(sizes, labels=labels, autopct='%1.1f%%', startangle=90, colors=colors_list, textprops=dict(color="w"))
+                plt.setp(autotexts, size=10, weight="bold")
+                plt.setp(texts, size=10)
+
                 st.pyplot(fig)
-                buf = BytesIO(); fig.savefig(buf, format='png', bbox_inches='tight'); st.session_state.last_graph_path = buf; plt.close(fig)
-            else: st.info("Interact with BridgeYield to see your sentiment trends here!")
-            st.markdown("---"); st.markdown("### **Assets**", unsafe_allow_html=True)
-            for asset, value in financials['assets'].items(): st.markdown(f" - **{asset}:** ${value:,}", unsafe_allow_html=True)
+                plt.close(fig)
 
-    st.markdown("---")
-    st.header("History of User Interactions")
-    if st.session_state.user_interaction_history:
-        all_levels = [entry['level'] for entry in st.session_state.user_interaction_history]
-        overall_avg_level = np.mean(all_levels) if all_levels else 0
-        st.markdown(f"**Overall Sentiment Level Achieved Till Today: {overall_avg_level:.2f}%**")
-        for i, entry in reversed(list(enumerate(st.session_state.user_interaction_history))):
-            st.markdown(f"<div class='history-entry'><h4>Interaction {len(st.session_state.user_interaction_history) - i} (on {entry['timestamp']})</h4><p><strong>Your Prompt:</strong> {entry['prompt']}</p><p><strong>Detected Sentiment:</strong> {entry['emotion'].capitalize()}</p><p><strong>Sentiment Level:</strong> {entry['level']}%</p></div>", unsafe_allow_html=True)
-    else: st.info("Your interaction history will appear here after you talk to BridgeYield.")
-    st.markdown("---")
-    if st.session_state.user_interaction_history:
-        pdf_buffer = generate_pdf_report(st.session_state.username, st.session_state.user_interaction_history, st.session_state.get('last_interaction'), st.session_state.get('last_graph_path'))
-        st.download_button(label="Download Report as PDF", data=pdf_buffer, file_name=f"BridgeYield_Report_{st.session_state.username}_{datetime.date.today()}.pdf", mime="application/pdf", use_container_width=True)
-    else: st.info("Complete at least one interaction to download your report.")
-    st.markdown("</div>", unsafe_allow_html=True)
+                st.info(f"💡 **AI Confidence Level:** {live_metrics['confidence']}")
+            st.markdown("</div>", unsafe_allow_html=True)
 
-def show_admin_dashboard():
-    if not st.session_state.is_admin:
-        st.error("Access Denied: You must be an administrator to view this page.")
-        st.session_state.page = "auth"; st.rerun(); return
-    set_background_and_styles()
-    col1, col2, col3 = st.columns([1, 4, 1])
-    with col2:
+        with sub_tab2:
+            st.markdown("<div class='glass-card'>", unsafe_allow_html=True)
+            st.subheader(t("list_credits"))
+
+            col_li1, col_li2 = st.columns(2)
+            with col_li1:
+                list_price = st.number_input(t("credit_price"), min_value=5.00, max_value=100.00, value=float(forest["price_usd"]), step=0.50)
+                list_volume = st.number_input(t("available_credits"), min_value=10, max_value=int(metrics["potential_annual_credits"]), value=int(forest["available_credits"]), step=10)
+
+                # Co-benefits list
+                st.write(f"**Select Verified Co-benefits (Raises credit premium valuation):**")
+                cb_bio = st.checkbox(t("cobenefit_bio"), value=("cobenefit_bio" in forest["co_benefits"]))
+                cb_women = st.checkbox(t("cobenefit_women"), value=("cobenefit_women" in forest["co_benefits"]))
+                cb_livelihood = st.checkbox(t("cobenefit_livelihood"), value=("cobenefit_livelihood" in forest["co_benefits"]))
+                cb_water = st.checkbox(t("cobenefit_water"), value=("cobenefit_water" in forest["co_benefits"]))
+
+                if st.button(t("publish_listing")):
+                    selected_cbs = []
+                    if cb_bio: selected_cbs.append("cobenefit_bio")
+                    if cb_women: selected_cbs.append("cobenefit_women")
+                    if cb_livelihood: selected_cbs.append("cobenefit_livelihood")
+                    if cb_water: selected_cbs.append("cobenefit_water")
+
+                    forest["price_usd"] = list_price
+                    forest["available_credits"] = list_volume
+                    forest["co_benefits"] = selected_cbs
+
+                    st.success("Successfully listed and synced live to Carbon Marketplace!")
+                    st.rerun()
+
+            with col_li2:
+                # Listing Preview card
+                st.markdown(
+                    f"""
+                    <div class='glass-card bg-emerald-950 bg-opacity-25 border border-emerald-500 rounded-lg p-6'>
+                        <span class='text-xs uppercase tracking-wider text-emerald-400 font-bold'>Marketplace Preview</span>
+                        <h3 class='text-2xl font-bold text-white mt-1'>{forest["name"]}</h3>
+                        <p class='text-sm text-gray-300 mt-2'>Available Volume: <strong class='text-white'>{list_volume:,} tCO₂e</strong></p>
+                        <p class='text-sm text-gray-300'>Expected Price: <strong class='text-white'>${list_price:,.2f} USD / tCO₂e</strong></p>
+                        <div class='flex flex-wrap gap-2 mt-4'>
+                            {"<span class='text-xs bg-emerald-500 bg-opacity-20 text-emerald-300 px-3 py-1 rounded-full border border-emerald-500'>Biodiversity</span>" if cb_bio else ""}
+                            {"<span class='text-xs bg-purple-500 bg-opacity-20 text-purple-300 px-3 py-1 rounded-full border border-purple-500'>Gender Equality</span>" if cb_women else ""}
+                            {"<span class='text-xs bg-blue-500 bg-opacity-20 text-blue-300 px-3 py-1 rounded-full border border-blue-500'>Local Livelihood</span>" if cb_livelihood else ""}
+                            {"<span class='text-xs bg-teal-500 bg-opacity-20 text-teal-300 px-3 py-1 rounded-full border border-teal-500'>Water Protection</span>" if cb_water else ""}
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True
+                )
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        with sub_tab3:
+            st.markdown("<div class='glass-card'>", unsafe_allow_html=True)
+            st.subheader(t("simulator_title"))
+            st.write(t("simulation_desc"))
+
+            col_sim1, col_sim2 = st.columns(2)
+            with col_sim1:
+                sim_community = st.slider(t("community_fund"), min_value=0, max_value=100, value=70)
+                sim_forest = st.slider(t("forest_mgt"), min_value=0, max_value=100 - sim_community, value=20)
+                sim_admin = 100 - sim_community - sim_forest
+
+                st.metric(label=t("admin_costs"), value=f"{sim_admin}%")
+
+                if (sim_community + sim_forest + sim_admin) != 100:
+                    st.error("Total split percentage must equal exactly 100%. Please adjust.")
+
+            with col_sim2:
+                # Split pie chart visualization
+                fig_s, ax_s = plt.subplots(figsize=(6, 4))
+                fig_s.patch.set_facecolor('#040803')
+                ax_s.set_facecolor('#040803')
+
+                labels_s = ['Community Livelihoods', 'Forest Protection', 'Administration']
+                sizes_s = [sim_community, sim_forest, sim_admin]
+                colors_s = ['#10b981', '#34d399', '#059669']
+
+                ax_s.pie(sizes_s, labels=labels_s, autopct='%1.0f%%', startangle=90, colors=colors_s, textprops=dict(color="w"))
+                st.pyplot(fig_s)
+                plt.close(fig_s)
+            st.markdown("</div>", unsafe_allow_html=True)
+
+# ==============================================================================
+# 8. TAB 3: CARBON MARKETPLACE & BUYER DASHBOARD
+# ==============================================================================
+with tab3:
+    # Segment Marketplace view vs Buyer Dashboard
+    m_nav1, m_nav2, m_nav3 = st.tabs([
+        f"🛍️ Browse Carbon Projects",
+        f"🎯 AI Recommendations",
+        f"💼 {t('buyer_dashboard')}"
+    ])
+
+    with m_nav1:
+        st.markdown("<div class='glass-card mb-6'>", unsafe_allow_html=True)
+        st.subheader("Filter Listings")
+
+        col_fil1, col_fil2, col_fil3 = st.columns(3)
+        with col_fil1:
+            all_districts = ["All Districts"] + sorted(list(set(f["district"] for f in st.session_state.forests_data)))
+            filter_district = st.selectbox("Filter by District", options=all_districts)
+        with col_fil2:
+            all_types = ["All Types"] + list(ECOZONE_CARBON_FACTORS.keys())
+            filter_type = st.selectbox("Filter by Forest Type", options=all_types, format_func=lambda x: TRANSLATIONS["en"].get(x, x))
+        with col_fil3:
+            max_price_val = float(max(f["price_usd"] for f in st.session_state.forests_data)) + 5.0
+            filter_max_price = st.slider("Max Price (USD / tCO₂e)", min_value=5.0, max_value=max_price_val, value=max_price_val)
+
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        # Display matching forest cards in a beautiful grid layout
+        filtered_forests = st.session_state.forests_data
+        if filter_district != "All Districts":
+            filtered_forests = [f for f in filtered_forests if f["district"] == filter_district]
+        if filter_type != "All Types":
+            filtered_forests = [f for f in filtered_forests if f["forest_type"] == filter_type]
+        filtered_forests = [f for f in filtered_forests if f["price_usd"] <= filter_max_price]
+
+        for forest in filtered_forests:
+            st.markdown(f"<div class='glass-card my-4'>", unsafe_allow_html=True)
+            col_c1, col_c2 = st.columns([0.7, 0.3])
+
+            with col_c1:
+                st.markdown(f"### {forest['name']}")
+                st.markdown(f"🌎 District: **{forest['district']}** | 🌲 Hectares: **{forest['area_ha']} ha** | Dominant Species: **{forest['main_species']}**")
+                st.write(forest["story"])
+
+                # Show badges for co-benefits
+                cb_badges_html = ""
+                for cb in forest["co_benefits"]:
+                    if cb == "cobenefit_bio":
+                        cb_badges_html += "<span class='text-xs bg-emerald-500 bg-opacity-10 text-emerald-300 px-3 py-1 rounded-full border border-emerald-500 mr-2'>Biodiversity</span>"
+                    elif cb == "cobenefit_women":
+                        cb_badges_html += "<span class='text-xs bg-purple-500 bg-opacity-10 text-purple-300 px-3 py-1 rounded-full border border-purple-500 mr-2'>Gender Equality</span>"
+                    elif cb == "cobenefit_livelihood":
+                        cb_badges_html += "<span class='text-xs bg-blue-500 bg-opacity-10 text-blue-300 px-3 py-1 rounded-full border border-blue-500 mr-2'>Local Livelihood</span>"
+                    elif cb == "cobenefit_water":
+                        cb_badges_html += "<span class='text-xs bg-teal-500 bg-opacity-10 text-teal-300 px-3 py-1 rounded-full border border-teal-500 mr-2'>Water Protection</span>"
+
+                st.markdown(f"<div class='flex flex-wrap gap-1 mt-4'>{cb_badges_html}</div>", unsafe_allow_html=True)
+
+            with col_c2:
+                st.markdown(f"<div class='text-right'>", unsafe_allow_html=True)
+                st.subheader(f"${forest['price_usd']:,.2f} USD")
+                st.markdown(f"<p class='text-sm text-gray-400'>Available credits: <strong>{forest['available_credits']:,} tCO₂e</strong></p>", unsafe_allow_html=True)
+
+                # Transactional simulation interface
+                purchase_volume = st.number_input(
+                    "Volume to Acquire",
+                    min_value=1,
+                    max_value=max(1, forest["available_credits"]),
+                    value=min(10, forest["available_credits"]),
+                    key=f"purchase_vol_{forest['id']}"
+                )
+
+                if st.button("Acquire / Express Interest", key=f"acq_btn_{forest['id']}"):
+                    if forest["available_credits"] < purchase_volume:
+                        st.error("Requested volume exceeds available listing credits.")
+                    else:
+                        # Log purchase/intent
+                        forest["available_credits"] -= purchase_volume
+                        forest["sold_credits"] += purchase_volume
+
+                        st.session_state.buyer_portfolio.append({
+                            "id": forest["id"],
+                            "name": forest["name"],
+                            "credits": purchase_volume,
+                            "price": forest["price_usd"],
+                            "district": forest["district"],
+                            "date": datetime.date.today().strftime("%Y-%m-%d")
+                        })
+                        st.session_state.notifications.append(f"Interest logged by buyer for {purchase_volume} credits at {forest['name']}.")
+                        st.success(t("purchase_success"))
+                        st.rerun()
+                st.markdown("</div>", unsafe_allow_html=True)
+            st.markdown("</div>", unsafe_allow_html=True)
+
+    with m_nav2:
+        st.markdown("<div class='glass-card'>", unsafe_allow_html=True)
+        st.subheader("🤖 AI Smart Recommendation Engine")
+        st.write("Our model matches buyers with carbon projects based on target SDGs and district criteria.")
+
+        target_goal = st.selectbox(
+            "What is your organization's primary climate / social focus?",
+            options=["High Sequestration Volume", "Gender Equality & Leadership (SDG 5)", "Endangered Wildlife & Biodiversity (SDG 15)", "Sub-alpine & Water Conservation"]
+        )
+
+        # Recommendations calculations
+        recs = []
+        if target_goal == "High Sequestration Volume":
+            recs = sorted(st.session_state.forests_data, key=lambda x: x["area_ha"], reverse=True)[:2]
+        elif target_goal == "Gender Equality & Leadership (SDG 5)":
+            recs = [f for f in st.session_state.forests_data if "cobenefit_women" in f["co_benefits"]]
+        elif target_goal == "Endangered Wildlife & Biodiversity (SDG 15)":
+            recs = [f for f in st.session_state.forests_data if "cobenefit_bio" in f["co_benefits"]]
+        else:
+            recs = [f for f in st.session_state.forests_data if "cobenefit_water" in f["co_benefits"]]
+
+        for r in recs:
+            st.markdown(
+                f"""
+                <div class='p-4 my-2 border border-emerald-500 rounded-lg bg-emerald-950 bg-opacity-20 flex justify-between items-center'>
+                    <div>
+                        <h4 class='text-lg font-bold text-white'>{r['name']} ({r['district']})</h4>
+                        <p class='text-xs text-gray-300'>Matched because of outstanding co-benefit alignments.</p>
+                    </div>
+                    <span class='text-emerald-400 font-bold'>Match Score: 98%</span>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with m_nav3:
+        st.markdown("<div class='glass-card'>", unsafe_allow_html=True)
+        st.subheader("Your Acquired Portfolio")
+
+        if not st.session_state.buyer_portfolio:
+            st.info("You have not acquired any Nepalese community carbon credits yet. Browse projects to purchase credits.")
+        else:
+            # Render Portfolio Details & Total Impact Card
+            portfolio_df = pd.DataFrame(st.session_state.buyer_portfolio)
+
+            total_credits_acq = portfolio_df["credits"].sum()
+            total_spend_acq = (portfolio_df["credits"] * portfolio_df["price"]).sum()
+
+            st.markdown(
+                f"""
+                <div class='grid grid-cols-2 gap-4 mb-6'>
+                    <div class='p-4 bg-emerald-950 bg-opacity-20 border border-emerald-500 rounded-lg'>
+                        <span class='text-xs text-emerald-400 font-bold uppercase'>Total Sequestration Financed</span>
+                        <h2 class='text-3xl font-extrabold text-white'>{total_credits_acq:,} tCO₂e</h2>
+                    </div>
+                    <div class='p-4 bg-emerald-950 bg-opacity-20 border border-emerald-500 rounded-lg'>
+                        <span class='text-xs text-emerald-400 font-bold uppercase'>Total Climate Investment</span>
+                        <h2 class='text-3xl font-extrabold text-white'>${total_spend_acq:,.2f} USD</h2>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+
+            st.dataframe(portfolio_df, use_container_width=True)
+
+            st.write("**Generate & Download Official Impact Certificates**")
+            for idx, row in portfolio_df.iterrows():
+                # Beautiful dynamically generated ReportLab PDF Certificate logic
+                st.write(f"📜 Carbon Certificate - {row['name']} ({row['credits']} tCO₂e)")
+
+                # Function to compile a ReportLab PDF
+                def generate_certificate_pdf(forest_name, district, credits, price, date):
+                    buffer = BytesIO()
+                    doc = SimpleDocTemplate(buffer, pagesize=letter)
+                    story = []
+                    styles = getSampleStyleSheet()
+
+                    title_style = ParagraphStyle(
+                        'TitleStyle',
+                        parent=styles['Heading1'],
+                        fontName='Helvetica-Bold',
+                        fontSize=24,
+                        textColor=colors.HexColor('#065f46'),
+                        alignment=1,
+                        spaceAfter=20
+                    )
+
+                    body_style = ParagraphStyle(
+                        'BodyStyle',
+                        parent=styles['Normal'],
+                        fontSize=12,
+                        leading=18,
+                        textColor=colors.HexColor('#1f2937'),
+                        alignment=1,
+                        spaceAfter=15
+                    )
+
+                    story.append(Paragraph("VANCARBON | NEPAL", title_style))
+                    story.append(Paragraph("<b>CERTIFICATE OF CARBON CREDIT RETIREMENT</b>", ParagraphStyle('Sub', parent=title_style, fontSize=14, spaceAfter=30)))
+                    story.append(Paragraph(f"This official document certifies that the buyer has safely funded and retired <b>{credits:,} tCO₂e</b> of verified offsets directly from:", body_style))
+                    story.append(Paragraph(f"<b>{forest_name}</b>, located in <b>{district} District, Nepal</b>.", ParagraphStyle('Forest', parent=body_style, fontSize=14, textColor=colors.HexColor('#047857'))))
+                    story.append(Spacer(1, 20))
+                    story.append(Paragraph(f"Transaction Price: ${price:.2f} USD / tCO₂e<br/>Total Offset Investment: ${credits * price:,.2f} USD<br/>Registry Validation Date: {date}", body_style))
+                    story.append(Spacer(1, 40))
+                    story.append(Paragraph("<i>In alignment with Nepal's National Carbon Registry. Thank you for supporting community stewards!</i>", ParagraphStyle('Italic', parent=body_style, fontSize=10)))
+
+                    doc.build(story)
+                    buffer.seek(0)
+                    return buffer.getvalue()
+
+                cert_pdf = generate_certificate_pdf(row['name'], row['district'], row['credits'], row['price'], row['date'])
+
+                st.download_button(
+                    label="Download PDF Certificate",
+                    data=cert_pdf,
+                    file_name=f"VanCarbon_Certificate_{row['id']}.pdf",
+                    mime="application/pdf",
+                    key=f"dl_btn_{idx}"
+                )
+
+        st.markdown("</div>", unsafe_allow_html=True)
+
+# ==============================================================================
+# 9. TAB 4: TRANSPARENCY & TRUST + AI CHATBOT
+# ==============================================================================
+with tab4:
+    col_t1, col_t2 = st.columns(2)
+    with col_t1:
+        st.markdown("<div class='glass-card'>", unsafe_allow_html=True)
+        st.subheader(t("transparency_title"))
+        st.write(t("alignment_desc"))
+
         st.markdown(
             """
-            <div style="display: flex; align-items: center; justify-content: center;">
-                <img src="https://static.vecteezy.com/system/resources/thumbnails/013/760/485/small/abstract-connection-logo-illustration-in-trendy-and-minimal-style-png.png" style="height: 30px; margin-right: 10px; filter: brightness(0) invert(1);">
-                <div style="font-family: 'Merriweather', serif; font-size: 24px; font-weight: bold; color: #FFFFFF;">BridgeYield</div>
-            </div>
-            """, unsafe_allow_html=True)
-    with col3:
-        if st.button("Logout", key="logout_btn_top"):
-            st.session_state.authenticated = False; st.session_state.page = "auth"; st.session_state.username = None; st.rerun()
-    st.markdown("<div class='main-app-content-container'>", unsafe_allow_html=True)
-    st.title("Admin Dashboard"); st.markdown("---"); st.subheader("User Management")
-    users = load_users()
-    user_data_display = [{"Username": u, "Email": d.get("email", "N/A"), "Created At": d.get("created_at", "N/A")} for u, d in users.items()]
-    st.dataframe(user_data_display, use_container_width=True)
-    st.subheader("System Statistics"); st.info(f"Total Registered Users: {len(users)}")
-    st.markdown("</div>", unsafe_allow_html=True)
+            * **IPCC Tier-2 Protocols**: Specific default expansion models calculated for high-altitude ecozones.
+            * **Direct Community Distribution**: A transparent benefit split verified by local ward officers.
+            * **National Carbon Registry ID integration**: Prepared for automated REDD+ registry compliance.
+            """
+        )
+        st.markdown("</div>", unsafe_allow_html=True)
 
-def main():
-    if not st.session_state.authenticated:
-        show_auth_page()
-    elif st.session_state.is_admin:
-        show_admin_dashboard()
-    else:
-        show_main_app()
-    st.markdown("""<div class="app-footer">SmithaPitch~Project #Scale Your Business</div>""", unsafe_allow_html=True)
+    with col_t2:
+        st.markdown("<div class='glass-card'>", unsafe_allow_html=True)
+        st.subheader(t("chatbot_title"))
 
-if __name__ == "__main__":
-    main()
+        # Interactive AI chatbot experience (VanCarbon Sahayata)
+        for chat in st.session_state.chatbot_history:
+            role_label = "🤖 Assistant" if chat["role"] == "assistant" else "👤 You"
+            st.write(f"**{role_label}:** {chat['content']}")
+
+        chatbot_input = st.text_input("Ask Sahayata (e.g. 'How is Sal forest carbon calculated?', 'Benefit sharing rules in Nepal?')")
+        if st.button("Send Message", key="chatbot_send_btn"):
+            if chatbot_input:
+                # Intelligent rule-based contextual responses
+                user_msg = chatbot_input.lower()
+                response = "Thank you for asking! VanCarbon utilizes IPCC Tier-2 standards. Community forestry has a high survival rate in Nepal, which increases credit stability."
+
+                if "sal" in user_msg or "calculated" in user_msg:
+                    response = "Hill Sal forests in Nepal store up to 165 tC/ha in biomass. We convert this to tCO2e by multiplying by 3.67, with a default growth factor of 2.2 tCO2e/ha/year."
+                elif "benefit" in user_msg or "sharing" in user_msg:
+                    response = "Under Nepal's forest guidelines, at least 35% of forest revenue must be spent on poor and marginalized community livelihoods, and 25% on forest development."
+                elif "nepal" in user_msg:
+                    response = "Nepal is a pioneer in community forestry with over 22,000 forests, protecting millions of hectares of precious Himalayan ecosystems."
+
+                st.session_state.chatbot_history.append({"role": "user", "content": chatbot_input})
+                st.session_state.chatbot_history.append({"role": "assistant", "content": response})
+                st.rerun()
+
+        st.markdown("</div>", unsafe_allow_html=True)
+
+# Footer
+st.markdown(
+    """
+    <div class='text-center py-8 text-xs text-gray-500 border-t border-gray-800 mt-12'>
+        VanCarbon Nepal Prototype © 2026. Supporting UN SDGs 1, 5, 10, 13 & 15. Created for Sustainable Climate Hackathons.
+    </div>
+    """,
+    unsafe_allow_html=True
+)
